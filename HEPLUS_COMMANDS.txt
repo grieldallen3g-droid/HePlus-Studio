@@ -1,0 +1,20 @@
+He+ command quick reference
+
+Windows Command Prompt:
+  py hep_v10.py help
+  py hep_v10.py new MyProject
+  cd MyProject
+  py ..\hep_v10.py run
+
+Android / Pydroid 3:
+  Open hep_v10.py in Pydroid 3 and run it with the command-line arguments
+  configured in the app, or use run_heplus.py for the default hello.hep file.
+  The same .hep source files and interpreter are used on both platforms.
+
+Python-based command entry point:
+  py hep.py help
+  py hep.py new MyProject
+
+The hep.bat shortcut is for Windows Command Prompt. A globally installed
+'hep' command is not configured automatically; that requires adding a
+launcher to PATH or installing a future packaged distribution.
