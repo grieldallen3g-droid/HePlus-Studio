@@ -43,7 +43,6 @@ class MainActivity : Activity() {
         window.statusBarColor = 0xFF0B1020.toInt()
         window.navigationBarColor = 0xFF0B1020.toInt()
         window.decorView.systemUiVisibility = 0
-        if (!Python.isStarted()) Python.start(AndroidPlatform(this))
         val prefs = getSharedPreferences("heplus", MODE_PRIVATE)
         projectName = prefs.getString("project", "default") ?: "default"
         currentName = prefs.getString("file", "main.hep")?.takeIf { it.matches(Regex("[A-Za-z0-9_.-]+\\.hep", RegexOption.IGNORE_CASE)) } ?: "main.hep"
@@ -52,6 +51,14 @@ class MainActivity : Activity() {
         if (!starter.exists()) starter.writeText(examples["Hello world"]!!)
         editor.setText(starter.readText())
         intent?.data?.let { importUri(it) }
+
+        try {
+            if (!Python.isStarted()) Python.start(AndroidPlatform(this))
+            setStatus("He+ engine ready")
+        } catch (e: Throwable) {
+            output.text = "Engine startup failed: ${e.javaClass.simpleName}: ${e.message ?: "No details"}"
+            setStatus("Engine startup failed")
+        }
     }
 
     private fun buildInterface() {
