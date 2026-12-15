@@ -1,0 +1,26 @@
+plugins {
+    id("com.android.application")
+    id("com.chaquo.python")
+}
+
+android {
+    namespace = "com.heplus.studio"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "com.heplus.studio"
+        minSdk = 24
+        targetSdk = 35
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
+        versionCode = 2
+        versionName = "0.2.0"
+    }
+
+    buildFeatures { buildConfig = true }
+}
+
+chaquopy {
+    defaultConfig {
+        version = "3.11"
+    }
+}
