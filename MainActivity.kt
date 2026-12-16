@@ -22,7 +22,6 @@ import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import java.io.File
 import java.util.concurrent.Executors
-import java.util.regex.Pattern
 
 // ============================================================
 // SMART EDITOR
@@ -343,23 +342,10 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        toolbar.addView(
-            actionButton("Run") { runProgram() },
-            buttonWeight()
-        )
-        toolbar.addView(
-            actionButton("Check") { checkProgram() },
-            buttonWeight()
-        )
-        toolbar.addView(
-            actionButton("Save") { saveLocal() },
-            buttonWeight()
-        )
-        toolbar.addView(
-            actionButton("More") { showMore() },
-            buttonWeight()
-        )
-
+        toolbar.addView(actionButton("Run") { runProgram() }, buttonWeight())
+        toolbar.addView(actionButton("Check") { checkProgram() }, buttonWeight())
+        toolbar.addView(actionButton("Save") { saveLocal() }, buttonWeight())
+        toolbar.addView(actionButton("More") { showMore() }, buttonWeight())
         root.addView(toolbar)
 
         val secondToolbar = LinearLayout(this).apply {
@@ -367,23 +353,10 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        secondToolbar.addView(
-            actionButton("New") { newFile() },
-            buttonWeight()
-        )
-        secondToolbar.addView(
-            actionButton("Projects") { showProjects() },
-            buttonWeight()
-        )
-        secondToolbar.addView(
-            actionButton("Examples") { showExamples() },
-            buttonWeight()
-        )
-        secondToolbar.addView(
-            actionButton("Guide") { showGuide() },
-            buttonWeight()
-        )
-
+        secondToolbar.addView(actionButton("New") { newFile() }, buttonWeight())
+        secondToolbar.addView(actionButton("Projects") { showProjects() }, buttonWeight())
+        secondToolbar.addView(actionButton("Examples") { showExamples() }, buttonWeight())
+        secondToolbar.addView(actionButton("Guide") { showGuide() }, buttonWeight())
         root.addView(secondToolbar)
 
         editor = SmartEditText(this).apply {
@@ -404,23 +377,15 @@ class MainActivity : Activity() {
 
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(
-                    s: CharSequence?,
-                    start: Int,
-                    count: Int,
-                    after: Int
+                    s: CharSequence?, start: Int, count: Int, after: Int
                 ) {}
 
                 override fun onTextChanged(
-                    s: CharSequence?,
-                    start: Int,
-                    before: Int,
-                    count: Int
+                    s: CharSequence?, start: Int, before: Int, count: Int
                 ) {}
 
                 override fun afterTextChanged(s: Editable?) {
-                    if (!highlighting && s != null) {
-                        highlight(s)
-                    }
+                    if (!highlighting && s != null) highlight(s)
                 }
             })
         }
@@ -483,16 +448,11 @@ class MainActivity : Activity() {
 
     private fun highlight(editable: Editable) {
         highlighting = true
-
-        val text = editable.toString()
+        val source = editable.toString()
 
         editable.getSpans(
-            0,
-            editable.length,
-            ForegroundColorSpan::class.java
-        ).forEach {
-            editable.removeSpan(it)
-        }
+            0, editable.length, ForegroundColorSpan::class.java
+        ).forEach { editable.removeSpan(it) }
 
         val patterns = listOf(
             Pair(
@@ -518,7 +478,7 @@ class MainActivity : Activity() {
         )
 
         for ((pattern, color) in patterns) {
-            pattern.findAll(text).forEach { match ->
+            pattern.findAll(source).forEach { match ->
                 editable.setSpan(
                     ForegroundColorSpan(color),
                     match.range.first,
@@ -535,30 +495,21 @@ class MainActivity : Activity() {
     // UI HELPERS
     // ========================================================
 
-    private fun actionButton(
-        label: String,
-        action: () -> Unit
-    ): Button {
+    private fun actionButton(label: String, action: () -> Unit): Button {
         return Button(this).apply {
             text = label
             textSize = 11f
             isAllCaps = false
             setTextColor(0xFFE5EDFA.toInt())
             setBackgroundTintList(
-                android.content.res.ColorStateList.valueOf(
-                    0xFF24334D.toInt()
-                )
+                android.content.res.ColorStateList.valueOf(0xFF24334D.toInt())
             )
             setOnClickListener { action() }
         }
     }
 
     private fun buttonWeight(): LinearLayout.LayoutParams {
-        return LinearLayout.LayoutParams(
-            0,
-            dp(44),
-            1f
-        ).apply {
+        return LinearLayout.LayoutParams(0, dp(44), 1f).apply {
             marginEnd = dp(4)
         }
     }
@@ -579,8 +530,8 @@ class MainActivity : Activity() {
         fileLabel.text = "$projectName / $currentName"
     }
 
-        // ========================================================
-    // FILE MANAGEMENT
+    // ========================================================
+    // FILE AND PROJECT MANAGEMENT
     // ========================================================
 
     private fun newFile() {
@@ -594,18 +545,10 @@ class MainActivity : Activity() {
             .setView(input)
             .setPositiveButton("Create") { _, _ ->
                 var name = input.text.toString().trim()
+                if (name.isEmpty()) name = "main.hep"
+                if (!name.endsWith(".hep")) name += ".hep"
 
-                if (name.isEmpty()) {
-                    name = "main.hep"
-                }
-
-                if (!name.endsWith(".hep")) {
-                    name += ".hep"
-                }
-
-                if (!name.matches(
-                    Regex("[A-Za-z0-9_.-]+\\.hep")
-                )) {
+                if (!name.matches(Regex("[A-Za-z0-9_.-]+\\.hep"))) {
                     toast("Invalid filename")
                     return@setPositiveButton
                 }
@@ -626,9 +569,7 @@ class MainActivity : Activity() {
     }
 
     private fun showProjects() {
-        val projectsRoot = File(filesDir, "projects").apply {
-            mkdirs()
-        }
+        val projectsRoot = File(filesDir, "projects").apply { mkdirs() }
 
         val projects = projectsRoot.listFiles()
             ?.filter { it.isDirectory }
@@ -636,9 +577,7 @@ class MainActivity : Activity() {
             ?.toMutableList()
             ?: mutableListOf()
 
-        if (!projects.contains("default")) {
-            projects.add("default")
-        }
+        if (!projects.contains("default")) projects.add("default")
 
         val options = projects.toTypedArray()
 
@@ -650,10 +589,7 @@ class MainActivity : Activity() {
                 currentName = "main.hep"
 
                 val file = currentFile()
-
-                if (!file.exists()) {
-                    file.writeText("")
-                }
+                if (!file.exists()) file.writeText("")
 
                 editor.setText(file.readText())
 
@@ -666,9 +602,7 @@ class MainActivity : Activity() {
                 refreshFileLabel()
                 setStatus("Opened project $projectName")
             }
-            .setPositiveButton("New project") { _, _ ->
-                createProject()
-            }
+            .setPositiveButton("New project") { _, _ -> createProject() }
             .setNegativeButton("Close", null)
             .show()
     }
@@ -685,15 +619,12 @@ class MainActivity : Activity() {
             .setPositiveButton("Create") { _, _ ->
                 val name = input.text.toString().trim()
 
-                if (!name.matches(
-                    Regex("[A-Za-z0-9_-]+")
-                )) {
+                if (!name.matches(Regex("[A-Za-z0-9_-]+"))) {
                     toast("Use letters, numbers, _ or -")
                     return@setPositiveButton
                 }
 
                 val folder = File(filesDir, "projects/$name")
-
                 if (folder.exists()) {
                     toast("Project already exists")
                     return@setPositiveButton
@@ -702,11 +633,7 @@ class MainActivity : Activity() {
                 folder.mkdirs()
                 projectName = name
                 currentName = "main.hep"
-
-                currentFile().writeText(
-                    examples["Hello world"]!!
-                )
-
+                currentFile().writeText(examples["Hello world"]!!)
                 editor.setText(currentFile().readText())
 
                 getSharedPreferences("heplus", MODE_PRIVATE)
@@ -725,10 +652,7 @@ class MainActivity : Activity() {
     private fun showProjectFiles() {
         val files = projectDir.listFiles()
             ?.filter {
-                it.isFile && it.extension.equals(
-                    "hep",
-                    ignoreCase = true
-                )
+                it.isFile && it.extension.equals("hep", true)
             }
             ?.sortedBy { it.name }
             ?: emptyList()
@@ -742,45 +666,29 @@ class MainActivity : Activity() {
 
         AlertDialog.Builder(this)
             .setTitle("Project files")
-            .setItems(names) { _, which ->
-                openFile(files[which])
-            }
+            .setItems(names) { _, which -> openFile(files[which]) }
             .setNegativeButton("Close", null)
             .show()
     }
 
     private fun showMore() {
         val options = arrayOf(
-            "Open file",
-            "Save as",
-            "Import file",
-            "Project files",
-            "About"
+            "Open file", "Save as", "Import file", "Project files", "About"
         )
 
         AlertDialog.Builder(this)
             .setTitle("More")
             .setItems(options) { _, which ->
                 when (which) {
-                    0 -> {
-                        val intent = Intent(
-                            Intent.ACTION_OPEN_DOCUMENT
-                        ).apply {
+                    0, 2 -> {
+                        val request = if (which == 0) 100 else 101
+                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                             addCategory(Intent.CATEGORY_OPENABLE)
                             type = "*/*"
                         }
-                        startActivityForResult(intent, 100)
+                        startActivityForResult(intent, request)
                     }
                     1 -> saveFileAs()
-                    2 -> {
-                        val intent = Intent(
-                            Intent.ACTION_OPEN_DOCUMENT
-                        ).apply {
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                            type = "*/*"
-                        }
-                        startActivityForResult(intent, 101)
-                    }
                     3 -> showProjectFiles()
                     4 -> showAbout()
                 }
@@ -860,7 +768,7 @@ Statements end with !
             .show()
     }
 
-    // ========================================================
+        // ========================================================
     // OPEN AND SAVE
     // ========================================================
 
@@ -892,9 +800,7 @@ Statements end with !
                     name += ".hep"
                 }
 
-                if (!name.matches(
-                    Regex("[A-Za-z0-9_.-]+\\.hep")
-                )) {
+                if (!name.matches(Regex("[A-Za-z0-9_.-]+\\.hep"))) {
                     toast("Invalid filename")
                     return@setPositiveButton
                 }
@@ -931,7 +837,7 @@ Statements end with !
         }
     }
 
-        // ========================================================
+    // ========================================================
     // IMPORTING FILES
     // ========================================================
 
@@ -1011,7 +917,7 @@ Statements end with !
     }
 
     // ========================================================
-    // PROGRAM CHECKING AND EXECUTION
+    // PROGRAM CHECKING
     // ========================================================
 
     private fun checkProgram() {
@@ -1028,7 +934,7 @@ Statements end with !
                 val module = python.getModule("heplus_android")
 
                 val result = module.callAttr(
-                    "check_code",
+                    "check_source",
                     source
                 ).toString()
 
@@ -1038,13 +944,16 @@ Statements end with !
                 }
             } catch (e: Exception) {
                 runOnUiThread {
-                    output.text =
-                        "Check error:\n${e.message}"
+                    output.text = "Check error:\n${e.message}"
                     setStatus("Check failed")
                 }
             }
         }
     }
+
+    // ========================================================
+    // PROGRAM EXECUTION
+    // ========================================================
 
     private fun runProgram() {
         saveCurrentSilently()
@@ -1065,8 +974,10 @@ Statements end with !
             val module = python.getModule("heplus_android")
 
             val result = module.callAttr(
-                "run_code",
-                source
+                "run_source",
+                source,
+                projectDir.absolutePath,
+                ""
             ).toString()
 
             runOnUiThread {
@@ -1075,8 +986,7 @@ Statements end with !
             }
         } catch (e: Exception) {
             runOnUiThread {
-                output.text =
-                    "Runtime error:\n${e.message}"
+                output.text = "Runtime error:\n${e.message}"
                 setStatus("Execution failed")
             }
         }
