@@ -30,6 +30,11 @@ import java.util.concurrent.Executors
 class SmartEditText(context: android.content.Context) : EditText(context) {
 
     private val indentSize = 4
+    private var internalEdit = false
+
+    private var changedStart = -1
+    private var changedBefore = 0
+    private var changedCount = 0
 
     private val pairs = mapOf(
         '(' to ')',
@@ -39,55 +44,97 @@ class SmartEditText(context: android.content.Context) : EditText(context) {
         '\'' to '\''
     )
 
-    private fun insertAtCursor(value: String) {
+    init {
+        addTextChangedListener(object : TextWatcher {
+
+            override fun beforeTextChanged(
+                s: CharSequence?,
+                start: Int,
+                count: Int,
+                after: Int
+            ) {
+                changedStart = start
+                changedBefore = count
+                changedCount = after
+            }
+
+            override fun onTextChanged(
+                s: CharSequence?,
+                start: Int,
+                before: Int,
+                count: Int
+            ) {}
+
+            override fun afterTextChanged(editable: Editable?) {
+                if (internalEdit || editable == null) return
+
+                if (changedStart < 0 ||
+                    changedBefore != 0 ||
+                    changedCount != 1
+                ) return
+
+                val position = changedStart
+
+                if (position >= editable.length) return
+
+                val typed = editable[position]
+
+                // Skip an existing closing character.
+                if (typed in ")}]\"'" &&
+                    position + 1 < editable.length &&
+                    editable[position + 1] == typed
+                ) {
+                    internalEdit = true
+                    editable.delete(position, position + 1)
+                    setSelection(
+                        (position + 1).coerceAtMost(editable.length)
+                    )
+                    internalEdit = false
+                    return
+                }
+
+                // Automatically insert the matching character.
+                val closing = pairs[typed] ?: return
+
+                internalEdit = true
+                editable.insert(position + 1, closing.toString())
+                setSelection(position + 1)
+                internalEdit = false
+            }
+        })
+    }
+
+    // Insert ordinary toolbar text.
+    fun insertToolbarText(value: String) {
         val start = selectionStart.coerceAtLeast(0)
         val end = selectionEnd.coerceAtLeast(0)
 
+        internalEdit = true
         text.replace(start, end, value)
         setSelection(start + value.length)
+        internalEdit = false
     }
 
-    private fun handleCharacter(char: Char): Boolean {
-        val cursor = selectionStart.coerceAtLeast(0)
+    // Insert a pair and place the cursor inside it.
+    fun insertPairFromToolbar(value: String) {
+        val start = selectionStart.coerceAtLeast(0)
         val end = selectionEnd.coerceAtLeast(0)
 
-        if (cursor != end) return false
-
-        if (char in ")}]\"'" &&
-            cursor < text.length &&
-            text[cursor] == char
-        ) {
-            setSelection(cursor + 1)
-            return true
-        }
-
-        val closing = pairs[char]
-
-        if (closing != null) {
-            text.insert(cursor, "$char$closing")
-            setSelection(cursor + 1)
-            return true
-        }
-
-        if (char in ")}]") {
-            val lineStart =
-                text.toString().lastIndexOf('\n', cursor - 1) + 1
-
-            val before = text.substring(lineStart, cursor)
-
-            if (before.all { it == ' ' || it == '\t' } &&
-                before.length >= indentSize
-            ) {
-                val reduced = before.dropLast(indentSize)
-
-                text.replace(lineStart, cursor, reduced + char)
-                setSelection(lineStart + reduced.length + 1)
-                return true
-            }
-        }
-
-        return false
+        internalEdit = true
+        text.replace(start, end, value)
+        setSelection(
+            (start + 1).coerceAtMost(text.length)
+        )
+        internalEdit = false
     }
+
+    private fun insertAtCursor(value: String) {
+        insertToolbarText(value)
+    }
+
+    // ========================================================
+    // SMART ENTER
+    // ========================================================
 
     private fun handleNewline(): Boolean {
         val cursor = selectionStart.coerceAtLeast(0)
@@ -106,35 +153,46 @@ class SmartEditText(context: android.content.Context) : EditText(context) {
         val trimmed = before.trimEnd()
         val nextChar = after.firstOrNull()
 
+        // Create an indented block.
         if (nextChar == '}' && trimmed.endsWith("{")) {
             val innerIndent = indent + " ".repeat(indentSize)
             val insertion = "\n$innerIndent\n$indent"
 
-            text.replace(cursor, end, insertion)
+            insertAtCursor(insertion)
             setSelection(cursor + 1 + innerIndent.length)
             return true
         }
 
+        // Dedent before a closing bracket.
         if (before.all { it == ' ' || it == '\t' } &&
             nextChar in listOf('}', ')', ']')
         ) {
             val reducedIndent =
-                if (indent.length >= indentSize)
+                if (indent.length >= indentSize) {
                     indent.dropLast(indentSize)
-                else indent
+                } else {
+                    indent
+                }
 
             insertAtCursor("\n$reducedIndent")
             return true
         }
 
+        // Continue indentation on the next line.
         val extraIndent =
-            if (trimmed.endsWith("{") || trimmed.endsWith(":"))
+            if (trimmed.endsWith("{") || trimmed.endsWith(":")) {
                 " ".repeat(indentSize)
-            else ""
+            } else {
+                ""
+            }
 
         insertAtCursor("\n$indent$extraIndent")
         return true
     }
+
+    // ========================================================
+    // SMART BACKSPACE
+    // ========================================================
 
     private fun handleBackspace(): Boolean {
         val cursor = selectionStart.coerceAtLeast(0)
@@ -142,14 +200,21 @@ class SmartEditText(context: android.content.Context) : EditText(context) {
 
         if (cursor != end || cursor <= 0) return false
 
-        if (cursor < text.length &&
-            pairs[text[cursor - 1]] == text[cursor]
-        ) {
+        val previous = text[cursor - 1]
+        val next =
+            if (cursor < text.length) text[cursor]
+            else '\u0000'
+
+        // Delete both characters of an empty pair.
+        if (pairs[previous] == next) {
+            internalEdit = true
             text.delete(cursor - 1, cursor + 1)
             setSelection(cursor - 1)
+            internalEdit = false
             return true
         }
 
+        // Delete one indentation level.
         val lineStart =
             text.toString().lastIndexOf('\n', cursor - 1) + 1
 
@@ -159,17 +224,24 @@ class SmartEditText(context: android.content.Context) : EditText(context) {
             before.all { it == ' ' } &&
             before.length % indentSize == 0
         ) {
+            internalEdit = true
             text.delete(cursor - indentSize, cursor)
             setSelection(cursor - indentSize)
+            internalEdit = false
             return true
         }
 
         return false
     }
 
+    // ========================================================
+    // KEYBOARD CONNECTION
+    // ========================================================
+
     override fun onCreateInputConnection(
         outAttrs: EditorInfo
     ): InputConnection? {
+
         val connection =
             super.onCreateInputConnection(outAttrs) ?: return null
 
@@ -190,11 +262,26 @@ class SmartEditText(context: android.content.Context) : EditText(context) {
                     return true
                 }
 
-                if (value.length == 1 && handleCharacter(value[0])) {
-                    return true
+                return super.commitText(
+                    textValue,
+                    newCursorPosition
+                )
+            }
+
+            override fun setComposingText(
+                textValue: CharSequence?,
+                newCursorPosition: Int
+            ): Boolean {
+                val value = textValue?.toString() ?: ""
+
+                if (value == "\n" || value == "\r\n") {
+                    return handleNewline()
                 }
 
-                return super.commitText(textValue, newCursorPosition)
+                return super.setComposingText(
+                    textValue,
+                    newCursorPosition
+                )
             }
 
             override fun deleteSurroundingText(
@@ -220,6 +307,7 @@ class SmartEditText(context: android.content.Context) : EditText(context) {
         keyCode: Int,
         event: KeyEvent
     ): Boolean {
+
         if (keyCode == KeyEvent.KEYCODE_TAB) {
             insertAtCursor(" ".repeat(indentSize))
             return true
@@ -229,7 +317,9 @@ class SmartEditText(context: android.content.Context) : EditText(context) {
             return handleNewline()
         }
 
-        if (keyCode == KeyEvent.KEYCODE_DEL && handleBackspace()) {
+        if (keyCode == KeyEvent.KEYCODE_DEL &&
+            handleBackspace()
+        ) {
             return true
         }
 
@@ -243,7 +333,7 @@ class SmartEditText(context: android.content.Context) : EditText(context) {
 
 class MainActivity : Activity() {
 
-    private lateinit var editor: EditText
+    private lateinit var editor: SmartEditText
     private lateinit var output: TextView
     private lateinit var fileLabel: TextView
     private lateinit var statusLabel: TextView
@@ -260,16 +350,39 @@ class MainActivity : Activity() {
     private var highlighting = false
 
     private val examples = linkedMapOf(
-        "Hello world" to "show(\"Hello from He+ Studio!\")!\n",
+        "Hello world" to
+            "show(\"Hello from He+ Studio!\")!\n",
+
         "Variables and math" to
-            ":: language = \"He+\"!\n:= a = 12!\n:= b = 8!\nshow(language ++ \" result: \" ++ (a + b))!\n",
+            ":: language = \"He+\"!\n" +
+            ":= a = 12!\n" +
+            ":= b = 8!\n" +
+            "show(language ++ \" result: \" ++ (a + b))!\n",
+
         "Loop" to
-            "foreach n -> [1, 2, 3, 4, 5] {\n    show(n)!\n}\n",
+            "foreach n -> [1, 2, 3, 4, 5] {\n" +
+            "    show(n)!\n" +
+            "}\n",
+
         "Function" to
-            "fn greet(name) {\n    show(\"Hello, \" ++ name ++ \"!\")!\n}\n\ngreet(\"He+ developer\")!\n",
+            "fn greet(name) {\n" +
+            "    show(\"Hello, \" ++ name ++ \"!\")!\n" +
+            "}\n\n" +
+            "greet(\"He+ developer\")!\n",
+
         "Condition" to
-            ":: score = 85!\n? score >= 50 {\n    show(\"Passed!\")!\n}\n: {\n    show(\"Try again!\")!\n}\n"
+            ":: score = 85!\n" +
+            "? score >= 50 {\n" +
+            "    show(\"Passed!\")!\n" +
+            "}\n" +
+            ": {\n" +
+            "    show(\"Try again!\")!\n" +
+            "}\n"
     )
+
+    // ========================================================
+    // STARTUP
+    // ========================================================
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -282,7 +395,8 @@ class MainActivity : Activity() {
             Python.start(AndroidPlatform(this))
         }
 
-        val prefs = getSharedPreferences("heplus", MODE_PRIVATE)
+        val prefs =
+            getSharedPreferences("heplus", MODE_PRIVATE)
 
         projectName =
             prefs.getString("project", "default") ?: "default"
@@ -307,7 +421,10 @@ class MainActivity : Activity() {
         }
 
         editor.setText(starter.readText())
-        intent?.data?.let { importUri(it) }
+
+        intent?.data?.let {
+            importUri(it)
+        }
     }
 
         // ========================================================
@@ -317,124 +434,283 @@ class MainActivity : Activity() {
     private fun buildInterface() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            setPadding(12, 10, 12, 8)
             setBackgroundColor(0xFF0B1020.toInt())
-            setPadding(dp(12), dp(8), dp(12), dp(8))
         }
 
         val header = TextView(this).apply {
             text = "He+ Studio"
             textSize = 23f
-            setTextColor(0xFFE5EDFA.toInt())
+            setTextColor(0xFFFFFFFF.toInt())
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, dp(4), 0, dp(8))
         }
+
         root.addView(header)
 
         fileLabel = TextView(this).apply {
             textSize = 12f
-            setTextColor(0xFF91A4C4.toInt())
-            setPadding(0, 0, 0, dp(8))
+            setTextColor(0xFF9CA3AF.toInt())
+            setPadding(0, 3, 0, 10)
         }
+
         root.addView(fileLabel)
 
-        val toolbar = LinearLayout(this).apply {
+        // Main actions
+        val mainActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+
+        mainActions.addView(
+            actionButton("Run") { runProgram() },
+            buttonWeight()
+        )
+        mainActions.addView(
+            actionButton("Check") { checkProgram() },
+            buttonWeight()
+        )
+        mainActions.addView(
+            actionButton("Save") { saveLocal() },
+            buttonWeight()
+        )
+        mainActions.addView(
+            actionButton("More") { showMore() },
+            buttonWeight()
+        )
+
+        root.addView(mainActions)
+
+        // Navigation actions
+        val navigation = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 5, 0, 8)
+        }
+
+        navigation.addView(
+            actionButton("New") { newFile() },
+            buttonWeight()
+        )
+        navigation.addView(
+            actionButton("Projects") { showProjects() },
+            buttonWeight()
+        )
+        navigation.addView(
+            actionButton("Examples") { showExamples() },
+            buttonWeight()
+        )
+        navigation.addView(
+            actionButton("Guide") { showGuide() },
+            buttonWeight()
+        )
+
+        root.addView(navigation)
+
+        // Editor heading
+        val editorTitle = TextView(this).apply {
+            text = "EDITOR"
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(0xFF93C5FD.toInt())
+            setPadding(2, 3, 2, 5)
+        }
+
+        root.addView(editorTitle)
+
+        // ====================================================
+        // CODING TOOLBAR
+        // ====================================================
+
+        val keyboardScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setBackgroundColor(0xFF172033.toInt())
+            setPadding(3, 4, 3, 4)
+        }
+
+        val keyboardRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        toolbar.addView(actionButton("Run") { runProgram() }, buttonWeight())
-        toolbar.addView(actionButton("Check") { checkProgram() }, buttonWeight())
-        toolbar.addView(actionButton("Save") { saveLocal() }, buttonWeight())
-        toolbar.addView(actionButton("More") { showMore() }, buttonWeight())
-        root.addView(toolbar)
+        val codingKeys = listOf(
+            "Tab" to "    ",
+            "←" to "__LEFT__",
+            "→" to "__RIGHT__",
+            "()" to "()",
+            "[]" to "[]",
+            "{}" to "{}",
+            "\"\"" to "\"\"",
+            "''" to "''",
+            "=" to "=",
+            "+" to "+",
+            "-" to "-",
+            "*" to "*",
+            "/" to "/",
+            ":" to ":",
+            ";" to ";",
+            "!" to "!",
+            "->" to "->",
+            "++" to "++",
+            "&&" to "&&",
+            "|>" to "|>",
+            "~=" to "~="
+        )
 
-        val secondToolbar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        for ((label, value) in codingKeys) {
+            val key = Button(this).apply {
+                text = label
+                textSize = 13f
+                isAllCaps = false
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(11, 5, 11, 5)
+                setTextColor(0xFFE5E7EB.toInt())
+
+                setBackgroundTintList(
+                    android.content.res.ColorStateList.valueOf(
+                        0xFF263449.toInt()
+                    )
+                )
+            }
+
+            key.setOnClickListener {
+                when (value) {
+                    "__LEFT__" -> {
+                        val position =
+                            (editor.selectionStart - 1)
+                                .coerceAtLeast(0)
+
+                        editor.setSelection(position)
+                    }
+
+                    "__RIGHT__" -> {
+                        val position =
+                            (editor.selectionEnd + 1)
+                                .coerceAtMost(editor.text.length)
+
+                        editor.setSelection(position)
+                    }
+
+                    "()", "[]", "{}", "\"\"", "''" -> {
+                        editor.insertPairFromToolbar(value)
+                    }
+
+                    else -> {
+                        editor.insertToolbarText(value)
+                    }
+                }
+
+                editor.requestFocus()
+            }
+
+            val keyParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                setMargins(2, 0, 2, 0)
+            }
+
+            keyboardRow.addView(key, keyParams)
         }
 
-        secondToolbar.addView(actionButton("New") { newFile() }, buttonWeight())
-        secondToolbar.addView(actionButton("Projects") { showProjects() }, buttonWeight())
-        secondToolbar.addView(actionButton("Examples") { showExamples() }, buttonWeight())
-        secondToolbar.addView(actionButton("Guide") { showGuide() }, buttonWeight())
-        root.addView(secondToolbar)
+        keyboardScroll.addView(keyboardRow)
+        root.addView(keyboardScroll)
+
+        // ====================================================
+        // CODE EDITOR
+        // ====================================================
 
         editor = SmartEditText(this).apply {
-            setTextColor(0xFFE5EDFA.toInt())
-            setHintTextColor(0xFF60718E.toInt())
-            setHint("Write your He+ program here...")
-            textSize = 14f
+            textSize = 15f
             typeface = Typeface.MONOSPACE
+            setTextColor(0xFFE5E7EB.toInt())
+            setHintTextColor(0xFF64748B.toInt())
+            hint = "Write your He+ code here..."
             gravity = Gravity.TOP or Gravity.START
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-            setBackgroundColor(0xFF121B2C.toInt())
-            setHorizontallyScrolling(false)
+            setPadding(10, 10, 10, 10)
+            setBackgroundColor(0xFF111827.toInt())
+
             inputType =
                 InputType.TYPE_CLASS_TEXT or
                 InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                 InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            minLines = 12
 
-            addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(
-                    s: CharSequence?, start: Int, count: Int, after: Int
-                ) {}
-
-                override fun onTextChanged(
-                    s: CharSequence?, start: Int, before: Int, count: Int
-                ) {}
-
-                override fun afterTextChanged(s: Editable?) {
-                    if (!highlighting && s != null) highlight(s)
-                }
-            })
+            isSingleLine = false
+            imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            setHorizontallyScrolling(false)
         }
 
-        root.addView(
-            editor,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1f
-            ).apply {
-                topMargin = dp(10)
-                bottomMargin = dp(10)
+        editor.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(
+                s: CharSequence?,
+                start: Int,
+                count: Int,
+                after: Int
+            ) {}
+
+            override fun onTextChanged(
+                s: CharSequence?,
+                start: Int,
+                before: Int,
+                count: Int
+            ) {}
+
+            override fun afterTextChanged(s: Editable?) {
+                if (!highlighting && s != null) {
+                    highlight(s)
+                }
             }
-        )
+        })
+
+        val editorParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            0,
+            1f
+        ).apply {
+            setMargins(0, 5, 0, 8)
+        }
+
+        root.addView(editor, editorParams)
+
+        // ====================================================
+        // OUTPUT
+        // ====================================================
 
         val outputTitle = TextView(this).apply {
             text = "OUTPUT"
-            textSize = 12f
+            textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(0xFF91A4C4.toInt())
-            setPadding(0, dp(4), 0, dp(4))
+            setTextColor(0xFF86EFAC.toInt())
+            setPadding(2, 2, 2, 5)
         }
+
         root.addView(outputTitle)
 
         output = TextView(this).apply {
             text = "Ready."
             textSize = 13f
             typeface = Typeface.MONOSPACE
-            setTextColor(0xFFB9C8E0.toInt())
-            setBackgroundColor(0xFF121B2C.toInt())
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            maxLines = 6
-            setHorizontallyScrolling(true)
+            setTextColor(0xFFD1D5DB.toInt())
+            setPadding(9, 8, 9, 8)
+            setBackgroundColor(0xFF111827.toInt())
+            maxLines = 7
+            minLines = 3
         }
 
         root.addView(
             output,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(110)
+                LinearLayout.LayoutParams.WRAP_CONTENT
             )
         )
 
         statusLabel = TextView(this).apply {
             textSize = 11f
-            setTextColor(0xFF7186A8.toInt())
-            setPadding(0, dp(6), 0, 0)
+            setTextColor(0xFF9CA3AF.toInt())
+            setPadding(2, 7, 2, 2)
         }
+
         root.addView(statusLabel)
 
         setContentView(root)
@@ -448,37 +724,22 @@ class MainActivity : Activity() {
 
     private fun highlight(editable: Editable) {
         highlighting = true
-        val source = editable.toString()
+
+        val original = editable.toString()
 
         editable.getSpans(
-            0, editable.length, ForegroundColorSpan::class.java
-        ).forEach { editable.removeSpan(it) }
+            0,
+            editable.length,
+            ForegroundColorSpan::class.java
+        ).forEach {
+            editable.removeSpan(it)
+        }
 
-        val patterns = listOf(
-            Pair(
-                Regex("\\b(show|showInline|askin|fn|send|loop|foreach|stop|skip|classify|extends|bring|init|this)\\b"),
-                0xFF78B7FF.toInt()
-            ),
-            Pair(
-                Regex("\\b(true|false|nil)\\b"),
-                0xFFC792EA.toInt()
-            ),
-            Pair(
-                Regex("\\b(if|else|and|or|not)\\b"),
-                0xFFFFCB6B.toInt()
-            ),
-            Pair(
-                Regex("\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'"),
-                0xFFC3E88D.toInt()
-            ),
-            Pair(
-                Regex("\\b\\d+(\\.\\d+)?\\b"),
-                0xFFF78C6C.toInt()
-            )
-        )
-
-        for ((pattern, color) in patterns) {
-            pattern.findAll(source).forEach { match ->
+        fun colorMatches(
+            regex: Regex,
+            color: Int
+        ) {
+            for (match in regex.findAll(original)) {
                 editable.setSpan(
                     ForegroundColorSpan(color),
                     match.range.first,
@@ -488,6 +749,36 @@ class MainActivity : Activity() {
             }
         }
 
+        colorMatches(
+            Regex("\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'"),
+            0xFF86EFAC.toInt()
+        )
+
+        colorMatches(
+            Regex("\\b(show|showInline|askin|fn|send|loop|foreach|classify|extends|this|init|bring|stop|skip)\\b"),
+            0xFFC4B5FD.toInt()
+        )
+
+        colorMatches(
+            Regex("\\b(true|false|nil)\\b"),
+            0xFFF9A8D4.toInt()
+        )
+
+        colorMatches(
+            Regex("(?<![A-Za-z_])\\d+(\\.\\d+)?"),
+            0xFFFCD34D.toInt()
+        )
+
+        colorMatches(
+            Regex("::|:=|\\+=|-=|\\*=|/=|%=|~=|==|!=|>=|<=|&&|\\|>|\\+\\+|->"),
+            0xFF93C5FD.toInt()
+        )
+
+        colorMatches(
+            Regex("(?m)//.*$"),
+            0xFF6B7280.toInt()
+        )
+
         highlighting = false
     }
 
@@ -495,43 +786,42 @@ class MainActivity : Activity() {
     // UI HELPERS
     // ========================================================
 
-    private fun actionButton(label: String, action: () -> Unit): Button {
+    private fun actionButton(
+        label: String,
+        action: () -> Unit
+    ): Button {
         return Button(this).apply {
             text = label
-            textSize = 11f
+            textSize = 12f
             isAllCaps = false
-            setTextColor(0xFFE5EDFA.toInt())
-            setBackgroundTintList(
-                android.content.res.ColorStateList.valueOf(0xFF24334D.toInt())
-            )
             setOnClickListener { action() }
         }
     }
 
     private fun buttonWeight(): LinearLayout.LayoutParams {
-        return LinearLayout.LayoutParams(0, dp(44), 1f).apply {
-            marginEnd = dp(4)
+        return LinearLayout.LayoutParams(
+            0,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            1f
+        ).apply {
+            setMargins(2, 0, 2, 0)
         }
-    }
-
-    private fun dp(value: Int): Int {
-        return (value * resources.displayMetrics.density).toInt()
-    }
-
-    private fun currentFile(): File {
-        return File(projectDir, currentName)
-    }
-
-    private fun setStatus(message: String) {
-        statusLabel.text = message
     }
 
     private fun refreshFileLabel() {
         fileLabel.text = "$projectName / $currentName"
     }
 
+    private fun setStatus(message: String) {
+        statusLabel.text = "● $message"
+    }
+
+    private fun currentFile(): File {
+        return File(projectDir, currentName)
+    }
+
     // ========================================================
-    // FILE AND PROJECT MANAGEMENT
+    // FILE MANAGEMENT
     // ========================================================
 
     private fun newFile() {
@@ -542,34 +832,47 @@ class MainActivity : Activity() {
 
         AlertDialog.Builder(this)
             .setTitle("New file")
+            .setMessage("Enter a filename")
             .setView(input)
             .setPositiveButton("Create") { _, _ ->
                 var name = input.text.toString().trim()
-                if (name.isEmpty()) name = "main.hep"
-                if (!name.endsWith(".hep")) name += ".hep"
 
-                if (!name.matches(Regex("[A-Za-z0-9_.-]+\\.hep"))) {
+                if (name.isEmpty()) {
+                    name = "new_file.hep"
+                }
+
+                if (!name.endsWith(".hep")) {
+                    name += ".hep"
+                }
+
+                if (!name.matches(
+                        Regex("[A-Za-z0-9_.-]+\\.hep")
+                    )
+                ) {
                     toast("Invalid filename")
                     return@setPositiveButton
                 }
 
-                if (File(projectDir, name).exists()) {
-                    toast("File already exists")
-                    return@setPositiveButton
+                saveCurrentSilently()
+                currentName = name
+
+                val file = currentFile()
+
+                if (!file.exists()) {
+                    file.writeText("")
                 }
 
-                currentName = name
-                currentFile().writeText("")
-                editor.setText("")
+                editor.setText(file.readText())
                 refreshFileLabel()
-                setStatus("Created $name")
+                setStatus("New file created")
             }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
     private fun showProjects() {
-        val projectsRoot = File(filesDir, "projects").apply { mkdirs() }
+        val projectsRoot = File(filesDir, "projects")
+        projectsRoot.mkdirs()
 
         val projects = projectsRoot.listFiles()
             ?.filter { it.isDirectory }
@@ -577,39 +880,50 @@ class MainActivity : Activity() {
             ?.toMutableList()
             ?: mutableListOf()
 
-        if (!projects.contains("default")) projects.add("default")
+        if (!projects.contains("default")) {
+            projects.add(0, "default")
+        }
 
-        val options = projects.toTypedArray()
+        val options = projects.toMutableList().apply {
+            add("Create new project...")
+        }
 
         AlertDialog.Builder(this)
             .setTitle("Projects")
-            .setItems(options) { _, which ->
-                projectName = options[which]
-                projectDir.mkdirs()
-                currentName = "main.hep"
+            .setItems(options.toTypedArray()) { _, which ->
+                val selected = options[which]
 
-                val file = currentFile()
-                if (!file.exists()) file.writeText("")
+                if (selected == "Create new project...") {
+                    createProject()
+                } else {
+                    saveCurrentSilently()
+                    projectName = selected
 
-                editor.setText(file.readText())
+                    val projectFiles = projectDir
+                        .listFiles()
+                        ?.filter {
+                            it.isFile && it.extension == "hep"
+                        }
 
-                getSharedPreferences("heplus", MODE_PRIVATE)
-                    .edit()
-                    .putString("project", projectName)
-                    .putString("file", currentName)
-                    .apply()
+                    currentName =
+                        projectFiles?.firstOrNull()?.name ?: "main.hep"
 
-                refreshFileLabel()
-                setStatus("Opened project $projectName")
+                    if (!currentFile().exists()) {
+                        currentFile().writeText("")
+                    }
+
+                    editor.setText(currentFile().readText())
+                    refreshFileLabel()
+                    setStatus("Project: $projectName")
+                }
             }
-            .setPositiveButton("New project") { _, _ -> createProject() }
-            .setNegativeButton("Close", null)
+            .setNegativeButton("Cancel", null)
             .show()
     }
 
     private fun createProject() {
         val input = EditText(this).apply {
-            hint = "Project name"
+            hint = "project_name"
             setSingleLine(true)
         }
 
@@ -620,28 +934,22 @@ class MainActivity : Activity() {
                 val name = input.text.toString().trim()
 
                 if (!name.matches(Regex("[A-Za-z0-9_-]+"))) {
-                    toast("Use letters, numbers, _ or -")
+                    toast("Invalid project name")
                     return@setPositiveButton
                 }
 
-                val folder = File(filesDir, "projects/$name")
-                if (folder.exists()) {
-                    toast("Project already exists")
-                    return@setPositiveButton
-                }
+                saveCurrentSilently()
 
-                folder.mkdirs()
                 projectName = name
                 currentName = "main.hep"
-                currentFile().writeText(examples["Hello world"]!!)
+
+                projectDir.mkdirs()
+
+                if (!currentFile().exists()) {
+                    currentFile().writeText("")
+                }
+
                 editor.setText(currentFile().readText())
-
-                getSharedPreferences("heplus", MODE_PRIVATE)
-                    .edit()
-                    .putString("project", projectName)
-                    .putString("file", currentName)
-                    .apply()
-
                 refreshFileLabel()
                 setStatus("Created project $name")
             }
@@ -652,7 +960,7 @@ class MainActivity : Activity() {
     private fun showProjectFiles() {
         val files = projectDir.listFiles()
             ?.filter {
-                it.isFile && it.extension.equals("hep", true)
+                it.isFile && it.extension == "hep"
             }
             ?.sortedBy { it.name }
             ?: emptyList()
@@ -662,38 +970,40 @@ class MainActivity : Activity() {
             return
         }
 
-        val names = files.map { it.name }.toTypedArray()
-
         AlertDialog.Builder(this)
             .setTitle("Project files")
-            .setItems(names) { _, which -> openFile(files[which]) }
-            .setNegativeButton("Close", null)
+            .setItems(files.map { it.name }.toTypedArray()) { _, which ->
+                saveCurrentSilently()
+                openFile(files[which])
+            }
+            .setNegativeButton("Cancel", null)
             .show()
     }
 
+    // ========================================================
+    // MORE MENU
+    // ========================================================
+
     private fun showMore() {
         val options = arrayOf(
-            "Open file", "Save as", "Import file", "Project files", "About"
+            "Open project file",
+            "Save as",
+            "Import file",
+            "Export file",
+            "About He+ Studio"
         )
 
         AlertDialog.Builder(this)
             .setTitle("More")
             .setItems(options) { _, which ->
                 when (which) {
-                    0, 2 -> {
-                        val request = if (which == 0) 100 else 101
-                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                            type = "*/*"
-                        }
-                        startActivityForResult(intent, request)
-                    }
+                    0 -> showProjectFiles()
                     1 -> saveFileAs()
-                    3 -> showProjectFiles()
+                    2 -> openImportPicker()
+                    3 -> openExportPicker()
                     4 -> showAbout()
                 }
             }
-            .setNegativeButton("Close", null)
             .show()
     }
 
@@ -701,70 +1011,103 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle("About He+ Studio")
             .setMessage(
-                "He+ Studio 0.2.0\n\n" +
-                "A development environment for the He+ programming language."
+                "He+ Studio\n\n" +
+                "A mobile development environment for the He+ " +
+                "programming language.\n\n" +
+                "Write, check, and run He+ programs directly " +
+                "on your Android device."
             )
             .setPositiveButton("OK", null)
             .show()
     }
 
+    // ========================================================
+    // GUIDE
+    // ========================================================
+
     private fun showGuide() {
-        val message = """
-He+ Studio quick guide
+        val guide = """
+            HE+ QUICK GUIDE
 
-Output:
-show("Hello")!
+            OUTPUT
+            show("Hello!")!
 
-Input:
-:: name = askin("Name: ")!
+            VARIABLES
+            :: fixed = 10!
+            := changeable = 20!
 
-Variables:
-:: fixed = 10!
-:= changeable = 20!
+            INPUT
+            :: name = askin("Name: ")!
 
-Condition:
-? changeable > fixed {
-    show("Greater")!
-}
-: {
-    show("Smaller")!
-}
+            CONDITIONS
+            ? value >= 10 {
+                show("Yes!")!
+            }
+            : {
+                show("No!")!
+            }
 
-Loop:
-loop true {
-    show("Running")!
-    stop!
-}
+            LOOPS
+            loop condition {
+                show("Looping")!
+            }
 
-Function:
-fn greet(name) {
-    show("Hello " ++ name)!
-}
+            FOREACH
+            foreach item -> [1, 2, 3] {
+                show(item)!
+            }
 
-Remember:
-Statements end with !
+            FUNCTIONS
+            fn greet(name) {
+                show("Hello " ++ name)!
+            }
+
+            greet("Developer")!
+
+            RETURN
+            fn add(a, b) {
+                send a + b
+            }
+
+            IMPORT
+            bring math!
+
+            OPERATORS
+            +  -  *  /  //  %  **
+            ==  !=  ~=  >  <  >=  <=
+            &&  |  ~  ++  |>
+            +=  -=  *=  /=  %=
+
+            STATEMENT TERMINATOR
+            Use ! at the end of statements.
         """.trimIndent()
 
         AlertDialog.Builder(this)
             .setTitle("He+ Guide")
-            .setMessage(message)
+            .setMessage(guide)
             .setPositiveButton("Close", null)
             .show()
     }
 
+    // ========================================================
+    // EXAMPLES
+    // ========================================================
+
     private fun showExamples() {
-        val names = examples.keys.toTypedArray()
+        val names = examples.keys.toList()
 
         AlertDialog.Builder(this)
-            .setTitle("Examples")
-            .setItems(names) { _, which ->
+            .setTitle("Code examples")
+            .setItems(names.toTypedArray()) { _, which ->
                 val selected = names[which]
-                editor.setText(examples[selected])
+                val code = examples[selected] ?: return@setItems
+
+                editor.setText(code)
                 currentName = "example.hep"
                 refreshFileLabel()
                 setStatus("Loaded example: $selected")
             }
-            .setNegativeButton("Close", null)
+            .setNegativeButton("Cancel", null)
             .show()
     }
 
@@ -800,7 +1143,10 @@ Statements end with !
                     name += ".hep"
                 }
 
-                if (!name.matches(Regex("[A-Za-z0-9_.-]+\\.hep"))) {
+                if (!name.matches(
+                        Regex("[A-Za-z0-9_.-]+\\.hep")
+                    )
+                ) {
                     toast("Invalid filename")
                     return@setPositiveButton
                 }
@@ -841,6 +1187,19 @@ Statements end with !
     // IMPORTING FILES
     // ========================================================
 
+    private fun openImportPicker() {
+        try {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+            }
+
+            startActivityForResult(intent, 100)
+        } catch (e: Exception) {
+            toast("Cannot open file picker: ${e.message}")
+        }
+    }
+
     private fun importUri(uri: Uri) {
         try {
             val name = queryName(uri) ?: "imported.hep"
@@ -849,6 +1208,13 @@ Statements end with !
                 name
             } else {
                 "$name.hep"
+            }
+
+            if (!safeName.matches(
+                    Regex("[A-Za-z0-9_.-]+\\.hep")
+                )
+            ) {
+                throw Exception("Invalid filename")
             }
 
             val destination = File(projectDir, safeName)
@@ -899,6 +1265,43 @@ Statements end with !
         return name
     }
 
+    // ========================================================
+    // EXPORTING FILES
+    // ========================================================
+
+    private fun openExportPicker() {
+        try {
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TITLE, currentName)
+            }
+
+            startActivityForResult(intent, 101)
+        } catch (e: Exception) {
+            toast("Cannot export file: ${e.message}")
+        }
+    }
+
+    private fun exportUri(uri: Uri) {
+        try {
+            contentResolver.openOutputStream(uri)?.use { stream ->
+                stream.write(
+                    editor.text.toString().toByteArray(Charsets.UTF_8)
+                )
+            } ?: throw Exception("Cannot create output file")
+
+            setStatus("Exported $currentName")
+            toast("File exported")
+        } catch (e: Exception) {
+            toast("Export failed: ${e.message}")
+        }
+    }
+
+    // ========================================================
+    // FILE PICKER RESULT
+    // ========================================================
+
     @Deprecated("Deprecated in Android")
     override fun onActivityResult(
         requestCode: Int,
@@ -912,7 +1315,8 @@ Statements end with !
         val uri = data?.data ?: return
 
         when (requestCode) {
-            100, 101 -> importUri(uri)
+            100 -> importUri(uri)
+            101 -> exportUri(uri)
         }
     }
 
