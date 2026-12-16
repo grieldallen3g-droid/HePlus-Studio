@@ -1,3 +1,4 @@
+
 package com.heplus.studio
 
 import android.app.Activity
@@ -30,11 +31,6 @@ import java.util.concurrent.Executors
 class SmartEditText(context: android.content.Context) : EditText(context) {
 
     private val indentSize = 4
-    private var internalEdit = false
-
-    private var changedStart = -1
-    private var changedBefore = 0
-    private var changedCount = 0
 
     private val pairs = mapOf(
         '(' to ')',
@@ -44,88 +40,26 @@ class SmartEditText(context: android.content.Context) : EditText(context) {
         '\'' to '\''
     )
 
-    init {
-        addTextChangedListener(object : TextWatcher {
-
-            override fun beforeTextChanged(
-                s: CharSequence?,
-                start: Int,
-                count: Int,
-                after: Int
-            ) {
-                changedStart = start
-                changedBefore = count
-                changedCount = after
-            }
-
-            override fun onTextChanged(
-                s: CharSequence?,
-                start: Int,
-                before: Int,
-                count: Int
-            ) {}
-
-            override fun afterTextChanged(editable: Editable?) {
-                if (internalEdit || editable == null) return
-
-                if (changedStart < 0 ||
-                    changedBefore != 0 ||
-                    changedCount != 1
-                ) return
-
-                val position = changedStart
-
-                if (position >= editable.length) return
-
-                val typed = editable[position]
-
-                // Skip an existing closing character.
-                if (typed in ")}]\"'" &&
-                    position + 1 < editable.length &&
-                    editable[position + 1] == typed
-                ) {
-                    internalEdit = true
-                    editable.delete(position, position + 1)
-                    setSelection(
-                        (position + 1).coerceAtMost(editable.length)
-                    )
-                    internalEdit = false
-                    return
-                }
-
-                // Automatically insert the matching character.
-                val closing = pairs[typed] ?: return
-
-                internalEdit = true
-                editable.insert(position + 1, closing.toString())
-                setSelection(position + 1)
-                internalEdit = false
-            }
-        })
+    private fun selectionRange(): Pair<Int, Int> {
+        val start = selectionStart.coerceIn(0, text.length)
+        val end = selectionEnd.coerceIn(0, text.length)
+        return minOf(start, end) to maxOf(start, end)
     }
 
-    // Insert ordinary toolbar text.
+    private fun replaceSelection(value: String): Int {
+        val (start, end) = selectionRange()
+        text.replace(start, end, value)
+        return start
+    }
+
     fun insertToolbarText(value: String) {
-        val start = selectionStart.coerceAtLeast(0)
-        val end = selectionEnd.coerceAtLeast(0)
-
-        internalEdit = true
-        text.replace(start, end, value)
-        setSelection(start + value.length)
-        internalEdit = false
+        val start = replaceSelection(value)
+        setSelection((start + value.length).coerceIn(0, text.length))
     }
 
-    // Insert a pair and place the cursor inside it.
     fun insertPairFromToolbar(value: String) {
-        val start = selectionStart.coerceAtLeast(0)
-        val end = selectionEnd.coerceAtLeast(0)
-
-        internalEdit = true
-        text.replace(start, end, value)
-        setSelection(
-            (start + 1).coerceAtMost(text.length)
-        )
-        internalEdit = false
+        val start = replaceSelection(value)
+        setSelection((start + 1).coerceIn(0, text.length))
     }
 
     private fun insertAtCursor(value: String) {
@@ -133,18 +67,46 @@ class SmartEditText(context: android.content.Context) : EditText(context) {
     }
 
     // ========================================================
+    // TYPED CHARACTER PAIRING
+    // ========================================================
+
+    private fun handleTypedCharacter(value: String): Boolean {
+        if (value.length != 1) return false
+
+        val typed = value[0]
+        val (start, end) = selectionRange()
+
+        // Skip over an existing closing character.
+        if (typed in ")}]\"'" &&
+            start == end &&
+            start < text.length &&
+            text[start] == typed
+        ) {
+            setSelection(start + 1)
+            return true
+        }
+
+        val closing = pairs[typed] ?: return false
+
+        // Insert both characters and leave the cursor inside.
+        text.replace(start, end, "$typed$closing")
+        setSelection(start + 1)
+        return true
+    }
+
+    // ========================================================
     // SMART ENTER
     // ========================================================
 
     private fun handleNewline(): Boolean {
-        val cursor = selectionStart.coerceAtLeast(0)
-        val end = selectionEnd.coerceAtLeast(0)
+        val (cursor, end) = selectionRange()
+        val content = text.toString()
 
         val lineStart =
-            text.toString().lastIndexOf('\n', cursor - 1) + 1
+            content.lastIndexOf('\n', cursor - 1) + 1
 
-        val before = text.substring(lineStart, cursor)
-        val after = text.substring(end)
+        val before = content.substring(lineStart, cursor)
+        val after = content.substring(end)
 
         val indent = before.takeWhile {
             it == ' ' || it == '\t'
@@ -153,8 +115,8 @@ class SmartEditText(context: android.content.Context) : EditText(context) {
         val trimmed = before.trimEnd()
         val nextChar = after.firstOrNull()
 
-        // Create an indented block.
-        if (nextChar == '}' && trimmed.endsWith("{")) {
+        // Pressing Enter between {} creates an indented blank line.
+        if (trimmed.endsWith("{") && nextChar == '}') {
             val innerIndent = indent + " ".repeat(indentSize)
             val insertion = "\n$innerIndent\n$indent"
 
@@ -163,22 +125,21 @@ class SmartEditText(context: android.content.Context) : EditText(context) {
             return true
         }
 
-        // Dedent before a closing bracket.
+        // Dedent when creating a line immediately before a closer.
         if (before.all { it == ' ' || it == '\t' } &&
             nextChar in listOf('}', ')', ']')
         ) {
-            val reducedIndent =
-                if (indent.length >= indentSize) {
-                    indent.dropLast(indentSize)
-                } else {
-                    indent
-                }
+            val reducedIndent = if (indent.length >= indentSize) {
+                indent.dropLast(indentSize)
+            } else {
+                ""
+            }
 
             insertAtCursor("\n$reducedIndent")
             return true
         }
 
-        // Continue indentation on the next line.
+        // Continue the current indentation.
         val extraIndent =
             if (trimmed.endsWith("{") || trimmed.endsWith(":")) {
                 " ".repeat(indentSize)
@@ -195,39 +156,36 @@ class SmartEditText(context: android.content.Context) : EditText(context) {
     // ========================================================
 
     private fun handleBackspace(): Boolean {
-        val cursor = selectionStart.coerceAtLeast(0)
-        val end = selectionEnd.coerceAtLeast(0)
+        val (cursor, end) = selectionRange()
 
         if (cursor != end || cursor <= 0) return false
 
         val previous = text[cursor - 1]
-        val next =
-            if (cursor < text.length) text[cursor]
-            else '\u0000'
+        val next = if (cursor < text.length) {
+            text[cursor]
+        } else {
+            '\u0000'
+        }
 
         // Delete both characters of an empty pair.
         if (pairs[previous] == next) {
-            internalEdit = true
             text.delete(cursor - 1, cursor + 1)
             setSelection(cursor - 1)
-            internalEdit = false
             return true
         }
 
-        // Delete one indentation level.
+        // Remove one indentation level.
         val lineStart =
             text.toString().lastIndexOf('\n', cursor - 1) + 1
 
         val before = text.substring(lineStart, cursor)
 
         if (before.isNotEmpty() &&
-            before.all { it == ' ' } &&
-            before.length % indentSize == 0
+            before.all { it == ' ' || it == '\t' }
         ) {
-            internalEdit = true
-            text.delete(cursor - indentSize, cursor)
-            setSelection(cursor - indentSize)
-            internalEdit = false
+            val removeCount = minOf(indentSize, before.length)
+            text.delete(cursor - removeCount, cursor)
+            setSelection(cursor - removeCount)
             return true
         }
 
@@ -241,7 +199,6 @@ class SmartEditText(context: android.content.Context) : EditText(context) {
     override fun onCreateInputConnection(
         outAttrs: EditorInfo
     ): InputConnection? {
-
         val connection =
             super.onCreateInputConnection(outAttrs) ?: return null
 
@@ -253,7 +210,10 @@ class SmartEditText(context: android.content.Context) : EditText(context) {
             ): Boolean {
                 val value = textValue?.toString() ?: ""
 
-                if (value == "\n" || value == "\r\n") {
+                if (value == "\n" ||
+                    value == "\r" ||
+                    value == "\r\n"
+                ) {
                     return handleNewline()
                 }
 
@@ -262,26 +222,11 @@ class SmartEditText(context: android.content.Context) : EditText(context) {
                     return true
                 }
 
-                return super.commitText(
-                    textValue,
-                    newCursorPosition
-                )
-            }
-
-            override fun setComposingText(
-                textValue: CharSequence?,
-                newCursorPosition: Int
-            ): Boolean {
-                val value = textValue?.toString() ?: ""
-
-                if (value == "\n" || value == "\r\n") {
-                    return handleNewline()
+                if (handleTypedCharacter(value)) {
+                    return true
                 }
 
-                return super.setComposingText(
-                    textValue,
-                    newCursorPosition
-                )
+                return super.commitText(textValue, newCursorPosition)
             }
 
             override fun deleteSurroundingText(
@@ -300,6 +245,27 @@ class SmartEditText(context: android.content.Context) : EditText(context) {
                     afterLength
                 )
             }
+
+            override fun sendKeyEvent(event: KeyEvent): Boolean {
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    when (event.keyCode) {
+                        KeyEvent.KEYCODE_TAB -> {
+                            insertAtCursor(" ".repeat(indentSize))
+                            return true
+                        }
+
+                        KeyEvent.KEYCODE_ENTER -> {
+                            return handleNewline()
+                        }
+
+                        KeyEvent.KEYCODE_DEL -> {
+                            if (handleBackspace()) return true
+                        }
+                    }
+                }
+
+                return super.sendKeyEvent(event)
+            }
         }
     }
 
@@ -307,20 +273,19 @@ class SmartEditText(context: android.content.Context) : EditText(context) {
         keyCode: Int,
         event: KeyEvent
     ): Boolean {
+        when (keyCode) {
+            KeyEvent.KEYCODE_TAB -> {
+                insertAtCursor(" ".repeat(indentSize))
+                return true
+            }
 
-        if (keyCode == KeyEvent.KEYCODE_TAB) {
-            insertAtCursor(" ".repeat(indentSize))
-            return true
-        }
+            KeyEvent.KEYCODE_ENTER -> {
+                return handleNewline()
+            }
 
-        if (keyCode == KeyEvent.KEYCODE_ENTER) {
-            return handleNewline()
-        }
-
-        if (keyCode == KeyEvent.KEYCODE_DEL &&
-            handleBackspace()
-        ) {
-            return true
+            KeyEvent.KEYCODE_DEL -> {
+                if (handleBackspace()) return true
+            }
         }
 
         return super.onKeyDown(keyCode, event)
@@ -427,7 +392,8 @@ class MainActivity : Activity() {
         }
     }
 
-        // ========================================================
+    
+    // ========================================================
     // INTERFACE
     // ========================================================
 
@@ -564,8 +530,8 @@ class MainActivity : Activity() {
                 minHeight = 0
                 minimumHeight = 0
                 setPadding(11, 5, 11, 5)
-                setTextColor(0xFFE5E7EB.toInt())
 
+                setTextColor(0xFFE5E7EB.toInt())
                 setBackgroundTintList(
                     android.content.res.ColorStateList.valueOf(
                         0xFF263449.toInt()
@@ -725,61 +691,63 @@ class MainActivity : Activity() {
     private fun highlight(editable: Editable) {
         highlighting = true
 
-        val original = editable.toString()
+        try {
+            val original = editable.toString()
 
-        editable.getSpans(
-            0,
-            editable.length,
-            ForegroundColorSpan::class.java
-        ).forEach {
-            editable.removeSpan(it)
-        }
-
-        fun colorMatches(
-            regex: Regex,
-            color: Int
-        ) {
-            for (match in regex.findAll(original)) {
-                editable.setSpan(
-                    ForegroundColorSpan(color),
-                    match.range.first,
-                    match.range.last + 1,
-                    Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
-                )
+            editable.getSpans(
+                0,
+                editable.length,
+                ForegroundColorSpan::class.java
+            ).forEach {
+                editable.removeSpan(it)
             }
+
+            fun colorMatches(
+                regex: Regex,
+                color: Int
+            ) {
+                for (match in regex.findAll(original)) {
+                    editable.setSpan(
+                        ForegroundColorSpan(color),
+                        match.range.first,
+                        match.range.last + 1,
+                        Spannable.SPAN_EXCLUSIVE_EXCLUSIVE
+                    )
+                }
+            }
+
+            colorMatches(
+                Regex("\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'"),
+                0xFF86EFAC.toInt()
+            )
+
+            colorMatches(
+                Regex("\\b(show|showInline|askin|fn|send|loop|foreach|classify|extends|this|init|bring|stop|skip)\\b"),
+                0xFFC4B5FD.toInt()
+            )
+
+            colorMatches(
+                Regex("\\b(true|false|nil)\\b"),
+                0xFFF9A8D4.toInt()
+            )
+
+            colorMatches(
+                Regex("(?<![A-Za-z_])\\d+(\\.\\d+)?"),
+                0xFFFCD34D.toInt()
+            )
+
+            colorMatches(
+                Regex("::|:=|\\+=|-=|\\*=|/=|%=|~=|==|!=|>=|<=|&&|\\|>|\\+\\+|->"),
+                0xFF93C5FD.toInt()
+            )
+
+            colorMatches(
+                Regex("(?m)//.*$"),
+                0xFF6B7280.toInt()
+            )
+        } finally {
+            highlighting = false
         }
-
-        colorMatches(
-            Regex("\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*'"),
-            0xFF86EFAC.toInt()
-        )
-
-        colorMatches(
-            Regex("\\b(show|showInline|askin|fn|send|loop|foreach|classify|extends|this|init|bring|stop|skip)\\b"),
-            0xFFC4B5FD.toInt()
-        )
-
-        colorMatches(
-            Regex("\\b(true|false|nil)\\b"),
-            0xFFF9A8D4.toInt()
-        )
-
-        colorMatches(
-            Regex("(?<![A-Za-z_])\\d+(\\.\\d+)?"),
-            0xFFFCD34D.toInt()
-        )
-
-        colorMatches(
-            Regex("::|:=|\\+=|-=|\\*=|/=|%=|~=|==|!=|>=|<=|&&|\\|>|\\+\\+|->"),
-            0xFF93C5FD.toInt()
-        )
-
-        colorMatches(
-            Regex("(?m)//.*$"),
-            0xFF6B7280.toInt()
-        )
-
-        highlighting = false
     }
 
     // ========================================================
@@ -980,6 +948,7 @@ class MainActivity : Activity() {
             .show()
     }
 
+    
     // ========================================================
     // MORE MENU
     // ========================================================
@@ -990,6 +959,7 @@ class MainActivity : Activity() {
             "Save as",
             "Import file",
             "Export file",
+            "Code snippets",
             "About He+ Studio"
         )
 
@@ -1001,9 +971,77 @@ class MainActivity : Activity() {
                     1 -> saveFileAs()
                     2 -> openImportPicker()
                     3 -> openExportPicker()
-                    4 -> showAbout()
+                    4 -> showCodeOptions()
+                    5 -> showAbout()
                 }
             }
+            .show()
+    }
+
+    // ========================================================
+    // CODE SNIPPETS
+    // ========================================================
+
+    private fun showCodeOptions() {
+        val snippets = linkedMapOf(
+            "If condition" to
+                "? condition {\n" +
+                "    show(\"True\")!\n" +
+                "}\n",
+
+            "If / else" to
+                "? condition {\n" +
+                "    show(\"True\")!\n" +
+                "}\n" +
+                ": {\n" +
+                "    show(\"False\")!\n" +
+                "}\n",
+
+            "While loop" to
+                "loop condition {\n" +
+                "    show(\"Looping\")!\n" +
+                "}\n",
+
+            "Foreach loop" to
+                "foreach item -> [1, 2, 3] {\n" +
+                "    show(item)!\n" +
+                "}\n",
+
+            "Function" to
+                "fn greet(name) {\n" +
+                "    show(\"Hello, \" ++ name)!\n" +
+                "}\n\n" +
+                "greet(\"Developer\")!\n",
+
+            "Variable" to
+                ":: fixedValue = 10!\n" +
+                ":= changeableValue = 20!\n",
+
+            "Input" to
+                ":: name = askin(\"Your name: \")!\n" +
+                "show(\"Hello, \" ++ name)!\n",
+
+            "Class" to
+                "classify Player {\n" +
+                "    init(name) {\n" +
+                "        this.name = name!\n" +
+                "    }\n" +
+                "}\n"
+        )
+
+        val names = snippets.keys.toList()
+
+        AlertDialog.Builder(this)
+            .setTitle("Code snippets")
+            .setItems(names.toTypedArray()) { _, which ->
+                val selected = names[which]
+                val code = snippets[selected] ?: return@setItems
+
+                editor.insertToolbarText(code)
+                editor.requestFocus()
+                setStatus("Inserted: $selected")
+            }
+            .setNegativeButton("Cancel", null)
             .show()
     }
 
@@ -1111,7 +1149,7 @@ class MainActivity : Activity() {
             .show()
     }
 
-        // ========================================================
+    // ========================================================
     // OPEN AND SAVE
     // ========================================================
 
